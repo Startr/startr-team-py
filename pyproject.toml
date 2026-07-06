@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "startr-team"
+version = "0.1.0"
+description = "Startr.Team agent framework — a small, auditable agent engine: plan/act/answer loop, YAML personas, markdown vault, NLT tool selection, graph plans as wikilinked markdown vaults, and gated multi-channel dispatch"
+readme = "README.md"
+license = {text = "Apache-2.0"}
+requires-python = ">=3.10"
+dependencies = [
+    # nlt-tools is not on PyPI yet — install from the sibling repo or git:
+    #   pip install -e ~/Documents/Projects/GitHub/nlt-py
+    # or add: nlt-tools @ git+https://github.com/Startr/nlt-py
+    "nlt-tools[langchain]",
+    "langchain-core>=0.3.0",
+    "langchain-openai>=0.2.0",
+    "openai>=1.0.0",
+    "pydantic>=2.0",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+messaging = ["requests>=2.31"]
+dev = ["pytest>=8.0", "ruff>=0.4.0", "requests>=2.31"]
+
+[project.urls]
+Homepage = "https://startr.team"
+Specification = "https://startr.team/spec/"
+
+[tool.setuptools.packages.find]
+include = ["startr_team*"]
+
+[tool.ruff]
+line-length = 99
+target-version = "py310"
+
+[tool.ruff.lint]
+# N805: first argument of a method should be named `self`.
+# Startr.Team house style uses `this` — code narrates as natural language.
+# See the spec's "Readable code" page.
+ignore = ["N805"]
