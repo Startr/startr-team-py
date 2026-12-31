@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>is.sage.lia-bridge</string>
+  <key>ProgramArguments</key><array>
+    <string>/opt/homebrew/bin/sage-secret</string><string>run</string>
+    <string>--env</string><string>/Users/YOU/.sage-is/lia/lia.env</string><string>--</string>
+    <string>/Users/YOU/Documents/Projects/GitHub/startr-team-py/.venv/bin/python</string>
+    <string>-m</string><string>startr_team.bridges.signal_space</string>
+  </array>
+  <key>WorkingDirectory</key><string>/Users/YOU/Documents/Projects/GitHub/startr-team-py</string>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>/opt/homebrew/bin:/usr/bin:/bin</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>60</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>/Users/YOU/Library/Logs/lia/bridge.log</string>
+  <key>StandardErrorPath</key><string>/Users/YOU/Library/Logs/lia/bridge.log</string>
+</dict></plist>

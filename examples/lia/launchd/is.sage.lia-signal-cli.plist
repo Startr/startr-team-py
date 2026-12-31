@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>is.sage.lia-signal-cli</string>
+  <key>ProgramArguments</key><array>
+    <string>/opt/homebrew/bin/signal-cli</string><string>--scrub-log</string><string>daemon</string>
+    <string>--no-receive-stdout</string>
+    <string>--http</string><string>127.0.0.1:7583</string>
+    <string>--receive-mode</string><string>on-connection</string>
+    <string>--ignore-attachments</string><string>--ignore-stories</string>
+    <string>--ignore-avatars</string><string>--ignore-stickers</string>
+  </array>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>/opt/homebrew/bin:/usr/bin:/bin</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>/Users/YOU/Library/Logs/lia/signal-cli.log</string>
+  <key>StandardErrorPath</key><string>/Users/YOU/Library/Logs/lia/signal-cli.log</string>
+</dict></plist>
