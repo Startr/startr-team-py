@@ -3,10 +3,12 @@
 import json
 import logging
 import os
+from datetime import datetime
 
 import pytest
 
 from startr_team.bridges import signal_space as ss
+from startr_team.bridges.desk import Stopped
 from startr_team.bridges.signal_space import (
     AGENT_USER_ID, Bridge, Gate, Inbound, Signal, Space, from_env, parse_event, read_events, split,
 )
@@ -202,7 +204,7 @@ class FakeSpace:
 def test_bridge_answers_the_operator_and_logs_no_text(tmp_path, caplog):
     caplog.set_level(logging.INFO, logger="lia.bridge")
     signal, space = FakeSignal(), FakeSpace(answer="Three leads went quiet.")
-    Bridge(signal, space, Gate(OPERATOR, tmp_path)).handle(Inbound(OPERATOR, OPERATOR_ACI, SECRET, 1))
+    Bridge(signal, space, Gate(OPERATOR, tmp_path)).handle(Inbound(OPERATOR, OPERATOR_ACI, SECRET, 0))
     assert space.asked == [SECRET]
     assert signal.sent == [(OPERATOR, "Three leads went quiet.")]
     assert signal.typing_calls == [False, True]
@@ -214,14 +216,14 @@ def test_bridge_drops_a_stranger_without_a_word(tmp_path, caplog):
     caplog.set_level(logging.INFO, logger="lia.bridge")
     signal, space = FakeSignal(), FakeSpace()
     bridge = Bridge(signal, space, Gate(OPERATOR, tmp_path))
-    bridge.handle(Inbound(STRANGER, "aci-stranger", SECRET, 1))
+    bridge.handle(Inbound(STRANGER, "aci-stranger", SECRET, 0))
     assert space.asked == [] and signal.sent == [] and bridge.dropped == 1
     assert SECRET not in caplog.text and STRANGER not in caplog.text
 
 
 def test_bridge_waits_when_the_safety_number_changed(tmp_path):
     signal, space = FakeSignal(trusted=False), FakeSpace()
-    Bridge(signal, space, Gate(OPERATOR, tmp_path)).handle(Inbound(OPERATOR, OPERATOR_ACI, SECRET, 1))
+    Bridge(signal, space, Gate(OPERATOR, tmp_path)).handle(Inbound(OPERATOR, OPERATOR_ACI, SECRET, 0))
     assert space.asked == [] and signal.sent == []
 
 
@@ -229,22 +231,44 @@ def test_bridge_says_so_when_no_answer_comes(tmp_path):
     for space in (FakeSpace(answer=None), FakeSpace(fail=True)):
         signal = FakeSignal()
         Bridge(signal, space, Gate(OPERATOR, tmp_path), timeout=60).handle(
-            Inbound(OPERATOR, OPERATOR_ACI, SECRET, 1))
-        assert signal.sent == [(OPERATOR, "No answer from Trellis within 60 s. Try again in a moment.")]
+            Inbound(OPERATOR, OPERATOR_ACI, SECRET, 0))
+        assert signal.sent == [(OPERATOR, "Something went wrong on the way, so there is no answer. Try again in a moment." if space.fail
+                                else "No answer within 60 s. Try again in a moment.")]
         assert space.warmed == 1  # the next question finds the agent's model loaded
+
+
+def test_bridge_passes_on_why_the_desk_stopped(tmp_path):
+    signal, space = FakeSignal(), FakeSpace()
+
+    def stop(text, timeout):
+        raise Stopped("I'm stopped: AI-UI refuses my key.")
+
+    space.answer = stop
+    Bridge(signal, space, Gate(OPERATOR, tmp_path)).handle(Inbound(OPERATOR, OPERATOR_ACI, SECRET, 0))
+    assert signal.sent == [(OPERATOR, "I'm stopped: AI-UI refuses my key.")] and signal.typing_calls == [False, True]
+
+
+@pytest.mark.parametrize("waited, late", [(20, False), (ss.LATE - 1, False), (ss.LATE + 1, True), (86_400, True)])
+def test_bridge_says_that_an_answer_is_late(tmp_path, waited, late):
+    signal, sent = FakeSignal(), datetime(2026, 1, 5, 9, 30).timestamp()
+    bridge = Bridge(signal, FakeSpace(), Gate(OPERATOR, tmp_path))
+    bridge.now = lambda: sent + waited
+    bridge.handle(Inbound(OPERATOR, OPERATOR_ACI, SECRET, int(sent * 1000)))
+    assert len(signal.sent) == 1
+    assert signal.sent == [(OPERATOR, ("(You asked this on 5 January at 09:30. This answer is late.)\n\n" if late else "") + "All quiet.")]
 
 
 def test_bridge_says_so_before_it_waits_for_the_models(tmp_path):
     signal, space = FakeSignal(), FakeSpace(answer=None)
     space.warm = lambda: signal.sent.append("warmed")
-    Bridge(signal, space, Gate(OPERATOR, tmp_path)).handle(Inbound(OPERATOR, OPERATOR_ACI, SECRET, 1))
+    Bridge(signal, space, Gate(OPERATOR, tmp_path)).handle(Inbound(OPERATOR, OPERATOR_ACI, SECRET, 0))
     assert len(signal.sent) == 2 and signal.sent[-1] == "warmed"
 
 
 def test_bridge_splits_a_long_answer(tmp_path):
     signal = FakeSignal()
     Bridge(signal, FakeSpace(answer="word " * 1000), Gate(OPERATOR, tmp_path)).handle(
-        Inbound(OPERATOR, OPERATOR_ACI, SECRET, 1))
+        Inbound(OPERATOR, OPERATOR_ACI, SECRET, 0))
     assert len(signal.sent) > 1 and all(len(t) <= ss.SIGNAL_LIMIT for _, t in signal.sent)
 
 
@@ -286,9 +310,11 @@ def test_from_env_refuses_unresolved_references_and_placeholders(tmp_path):
 
 def test_from_env_takes_the_desk_or_a_space_and_never_both(tmp_path):
     base = {"SIGNAL_ACCOUNT": "+15559990000", "LIA_OPERATOR": OPERATOR, "AI_UI_API_KEY": "k", "LIA_STATE_DIR": str(tmp_path),
-            "LIA_MODEL": "lia", "TRELLIS_URL": "https://trellis.invalid/api/v1", "TRELLIS_API_KEY": "t"}
+            "LIA_MODEL": "lia", "LIA_BASE_MODEL": "a-company.a-model", "TRELLIS_URL": "https://trellis.invalid/api/v1", "TRELLIS_API_KEY": "t"}
     bridge, _ = from_env(base)
-    assert (bridge.agent.model, bridge.agent.trellis.key) == ("lia", "t")
+    assert (bridge.agent.model, bridge.agent.base, bridge.agent.trellis.key) == ("lia", "a-company.a-model", "t")
+    with pytest.raises(SystemExit, match="LIA_BASE_MODEL"):  # without it, any model could read the record
+        from_env({**base, "LIA_BASE_MODEL": ""})
     with pytest.raises(SystemExit, match="not both"):
         from_env({**base, "LIA_SPACE_ID": "sp"})
     with pytest.raises(SystemExit, match="TRELLIS_API_KEY"):

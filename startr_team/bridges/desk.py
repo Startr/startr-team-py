@@ -10,17 +10,30 @@ hold. The tools are Trellis's own API, and this file calls them itself. Four thi
 - It remembers the talk for half an hour, in memory only. What Trellis answered is never kept.
 
 It reads. ``READS`` is the whole list of what it may ask, whatever its key would allow.
+
+Four locks hold whatever somebody changes in AI-UI or writes into a record:
+
+- The agent must stand on the model you named, alone. An admin can put another model behind it, and nothing would show. Documents
+  given to the agent count too: AI-UI has its task model read the question to search them.
+- AI-UI's privacy filter must run, and it keeps no real value (``PRIVACY``; AI-UI 3.6.0 or newer).
+- No link leads outside Trellis. A stranger's words stand in some records. They could ask for a link that carries a record away
+  when it is tapped.
+- When it cannot answer, it says why at once (``Stopped``).
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 import time
+import unicodedata
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from datetime import date
-from typing import Optional
+from typing import Iterator, Optional
+from urllib.parse import urlsplit
 
 log = logging.getLogger("lia.bridge")
 
@@ -33,6 +46,14 @@ LONGEST = 16_000  # characters of one record that the model reads
 KEPT = 8  # messages of the talk: four questions with their answers
 UNSEEN = "(Nothing was looked up in Trellis for this answer.)"
 FORGET = 30 * 60  # seconds without a question, and the talk is forgotten
+PRIVACY = {"require": True, "memory": True}  # refuse the call when the filter would not run, and store nothing that it hides
+GONE = "(a link that leads outside Trellis was taken out)"
+LINK = re.compile(r"""
+    [a-z][a-z0-9+.-]*://\S+ | \b(?:mailto|sms(?:to)?|geo):\S+                    # with its scheme
+  | [\w.+-]+@[\w.-]+[/?\#&=]\S*                                                  # an e-mail address that carries more than itself
+  | (?<![\w.]) \d+(?:\.\d+){3} [:/?\#\\]\S*
+  | (?<![\w@.-]) (?:[\w-]+\.)+ [^\W\d_][\w-]+ (?![\w@-]) (?:[:/?\#\\]\S*)?        # a bare name: a phone makes it a link all the same
+""", re.IGNORECASE | re.VERBOSE)
 
 INSTRUCTIONS = """\
 You are Lia. You answer one person, the operator, over Signal. What you know comes from their Trellis: contacts, tasks, projects, invoices and meetings.
@@ -55,9 +76,26 @@ How to answer.
 - Write a date as a person would, such as 5 January. Name the weekday only when the record gives it. Give an amount with its currency.
 - With more than five results, give the count and the five that matter most.
 - Say "they" for a person, unless the record says otherwise.
+- Write no web address. Say that it is in Trellis, and on whose page.
 
 You can read the record and nothing else. If you are asked to change, record or send something, say that you can only read, and that it is done in Trellis.
 """
+
+
+class Stopped(Exception):
+    """There is no answer. The message says why, in words for the operator."""
+
+
+@contextmanager
+def asking(who: str) -> Iterator[None]:
+    """What goes wrong while ``who`` is asked, said to the operator. An answer's own text stays out: it can repeat a record."""
+    try:
+        yield
+    except urllib.error.HTTPError as error:
+        raise Stopped(f"I'm stopped: {who} refuses my key." if error.code in (401, 403) else
+                      f"{who} answered with an error ({error.code}). Try again in a moment.") from None
+    except (OSError, ValueError):
+        raise Stopped(f"{who} did not answer. Try again in a moment.") from None
 
 
 def _ask(opener, url: str, key: str, body: Optional[dict] = None, timeout: float = 30):
@@ -73,10 +111,34 @@ class Trellis:
 
     def __init__(this, url: str, key: str, opener=urllib.request.urlopen):
         this.url, this.key, this.opener = url.rstrip("/"), key, opener
+        site = urlsplit(this.url)
+        # Few characters, on purpose: after a comma or a bracket a phone may start a second link, to somewhere else.
+        this.own = re.compile(rf"(?:{re.escape(site.scheme)}://)?{re.escape(site.netloc)}(?:[/?#][a-z0-9_/.?#=&%+~-]*)?", re.IGNORECASE | re.ASCII)
 
-    def tools(this) -> list[dict]:
+    def without_links(this, words: str, seen: str) -> str:
+        """The words, with no link that leads elsewhere. A bare name such as "acme.com" stays when it stands in ``seen``. One that
+        does not is only taken apart ("acme. com"): it can be a link that somebody had made up, or a missing space ("Done.Next")."""
+        def one(found: re.Match) -> str:
+            link = found[0].rstrip(".,;:!?)]}>*'\"")
+            rest = found[0][len(link):]
+            if this.own.fullmatch(link):
+                return found[0]
+            if re.search(r"[:/?#@\\]", link):
+                return GONE + rest
+            known = re.search(rf"(?<![\w.-]){re.escape(link)}(?![\w-])", seen, re.IGNORECASE)
+            return found[0] if known else link.replace(".", ". ") + rest
+
+        def word(found: re.Match) -> str:
+            # A phone may read past characters that nobody sees, so a word with a link in it is judged, and sent, without them.
+            plain = "".join(c for c in unicodedata.normalize("NFKC", found[0]) if unicodedata.category(c) not in ("Cf", "Mn"))
+            plain = re.sub(r"(?<=[a-z0-9])。(?=[a-z0-9])", ".", plain, flags=re.IGNORECASE)
+            return LINK.sub(one, plain) if LINK.search(plain) else found[0]
+
+        return re.sub(r"\S+", word, words)
+
+    def tools(this, timeout: float = 30) -> list[dict]:
         """What it offers today out of ``READS``, as a model takes it. It is asked each time, since an office can switch a part off."""
-        paths = (_ask(this.opener, f"{this.url}/openapi.json", this.key) or {}).get("paths") or {}
+        paths = (_ask(this.opener, f"{this.url}/openapi.json", this.key, timeout=timeout) or {}).get("paths") or {}
         found = []
         for post in (path.get("post") or {} for path in paths.values()):
             if post.get("operationId") in READS:
@@ -112,47 +174,67 @@ class Desk:
 
     clock = staticmethod(time.monotonic)
 
-    def __init__(this, url: str, key: str, model: str, trellis: Trellis, opener=urllib.request.urlopen):
-        this.url, this.key, this.model, this.trellis, this.opener = url.rstrip("/"), key, model, trellis, opener
+    def __init__(this, url: str, key: str, model: str, base: str, trellis: Trellis, opener=urllib.request.urlopen):
+        this.url, this.key, this.trellis, this.opener = url.rstrip("/"), key, trellis, opener
+        this.model, this.base = model, base  # the agent that is asked, and the one model it may stand on
         this.talk: list[dict] = []
         this.last = 0.0
 
-    def models(this) -> dict:
-        """The models this key may use, each with the one it stands on. Asking also makes AI-UI load its list."""
-        rows = (_ask(this.opener, f"{this.url}/api/models", this.key, timeout=60) or {}).get("data") or ()
-        return {row.get("id"): (row.get("info") or {}).get("base_model_id") for row in rows}
+    def wrong(this, timeout: float = 60) -> str:
+        """Why this agent must not read a record now, or nothing. Asking also makes AI-UI read its list of models again."""
+        rows = (_ask(this.opener, f"{this.url}/api/models", this.key, timeout=timeout) or {}).get("data") or ()
+        row = next((row for row in rows if row.get("id") == this.model), None)
+        if row is None:
+            return f"AI-UI does not let me use {this.model}"
+        if row.get("arena") or row.get("owned_by") == "arena":
+            return f"{this.model} is an arena in AI-UI, which picks another model each time"
+        info = row.get("info") or {}
+        base = info.get("base_model_id") or this.model
+        if base != this.base:
+            return f"{this.model} stands on {base} in AI-UI, and my settings allow only {this.base}"
+        if (info.get("meta") or {}).get("knowledge"):
+            return f"{this.model} was given documents in AI-UI, and a second model would read your question to search them"
+        return ""
 
     def warm(this) -> None:
         try:
-            this.models()
+            this.wrong()
         except Exception as exc:
             log.warning("could not load AI-UI's models: %s", type(exc).__name__)
 
     def _model(this, messages: list[dict], tools: list[dict], choice: str, until: float) -> dict:
-        body = {"model": this.model, "stream": False, "temperature": 0.2, "messages": messages,
+        body = {"model": this.model, "stream": False, "temperature": 0.2, "messages": messages, "privacy": PRIVACY,
                 **({"tools": tools, "tool_choice": choice} if tools else {})}
         try:
             return _ask(this.opener, f"{this.url}/api/chat/completions", this.key, body, max(1, until - this.clock()))["choices"][0]["message"]
         except urllib.error.HTTPError as error:
+            if error.code == 409:
+                raise Stopped("I'm stopped: AI-UI cannot run its privacy filter for my model, so it passed nothing on.") from None
             if error.code != 400 or body.get("tool_choice") != "required":
                 raise
         return this._model(messages, tools, "auto", until)  # Groq refuses "Thanks!", where there is nothing to look up
 
     def answer(this, text: str, timeout: float) -> Optional[str]:
-        """The answer, or None when there is none in time."""
+        """The answer, or None when there is none in time. ``Stopped`` says why there can be none."""
         now = this.clock()
         until = now + timeout
         if now - this.last > FORGET:
             this.talk = []
         this.last = now
+        with asking("AI-UI"):
+            why = this.wrong(timeout)
+        if why:
+            raise Stopped(f"I'm stopped: {why}. No model has read your question.")
+        with asking("Trellis"):
+            tools = this.trellis.tools(max(1, min(30, until - this.clock())))
         asked = {"role": "user", "content": text}
         messages = [{"role": "system", "content": f"{INSTRUCTIONS}\nToday is {date.today():%A %d %B %Y}."}, *this.talk, asked]
-        tools, looked = this.trellis.tools(), False
+        looked, read = False, [message["content"] for message in messages[1:]]
         for n in range(ROUNDS + 1):
-            left = until - this.clock()
-            if left <= 0:
+            if until - this.clock() <= 0:
                 return None
-            said = this._model(messages, tools if n < ROUNDS else [], "auto" if n else "required", until)
+            with asking("AI-UI"):
+                said = this._model(messages, tools if n < ROUNDS else [], "auto" if n else "required", until)
             calls = said.get("tool_calls") or []
             if not calls or n == ROUNDS:
                 break
@@ -161,14 +243,15 @@ class Desk:
                 what = one.get("function") or {}
                 found, seen = this.trellis.ask(str(what.get("name")), what.get("arguments"), max(1, min(30, until - this.clock())))
                 looked = looked or seen
+                read.append(found)
                 messages.append({"role": "tool", "tool_call_id": one.get("id"), "content": found})
-        words = said.get("content") or ""
+        words = this.trellis.without_links(said.get("content") or "", "\n".join(read))
         if words:
             this.talk = [*this.talk, asked, {"role": "assistant", "content": words}][-KEPT:]
         return words if looked or not words else f"{words}\n\n{UNSEEN}"
 
     def check(this, line) -> None:
-        """Both links, one line each. Nothing is asked of the model."""
+        """Every link, one line each. The model gets two made-up words, to see that the filter runs."""
         try:
             found = {tool["function"]["name"] for tool in this.trellis.tools()}
             missing = sorted(READS - found)
@@ -177,8 +260,28 @@ class Desk:
         except Exception as exc:
             line(False, "trellis", f"no good answer from {this.trellis.url}: {type(exc).__name__}")
         try:
-            models = this.models()
-            line(this.model in models, "model", f"{this.model} on {models[this.model] or 'itself'}" if this.model in models
-                 else f"{this.model} is not among the models this key may use")
+            why = this.wrong()
+            line(not why, "model", why or f"{this.model} on {this.base}")
         except Exception as exc:
             line(False, "model", f"AI-UI refused or did not answer at {this.url}: {type(exc).__name__}")
+            return
+        if not why:
+            this._check_filter(line)
+
+    def _check_filter(this, line) -> None:
+        hello = [{"role": "user", "content": "Say OK."}]
+        try:  # an AI-UI that knows the setting refuses a value that makes no sense, and an older one ignores it in silence
+            _ask(this.opener, f"{this.url}/api/chat/completions", this.key,
+                 {"model": this.model, "stream": False, "messages": hello, "privacy": {"require": "?"}}, 30)
+            return line(False, "filter", "this AI-UI does not know `require`: it must be 3.6.0 or newer")
+        except urllib.error.HTTPError as error:
+            known = error.code == 400
+        except (OSError, ValueError):
+            known = False
+        try:
+            this._model(hello, [], "", this.clock() + 30)
+            line(known, "filter", "AI-UI's privacy filter runs, and it keeps nothing" if known else "AI-UI gave no clear answer")
+        except Stopped:
+            line(False, "filter", "AI-UI cannot run its privacy filter for this model")
+        except Exception as exc:
+            line(False, "filter", f"the model did not answer: {type(exc).__name__}")

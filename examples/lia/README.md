@@ -15,6 +15,6 @@ In order:
 2. Copy the daemon's plist into `~/Library/LaunchAgents/`, set the paths, and load it.
 3. Give Lia a key on your Trellis that may only read. The guide shows the entry.
 4. Run `aiui_setup.py` under `sage-secret run`, as its docstring shows. Put the API key it writes into the vault, then delete the file.
-5. Copy `lia.env.example` to `~/.sage-is/lia/lia.env` (mode 600) and set the two addresses.
-6. Run `python -m startr_team.bridges.signal_space --check` under `sage-secret run --env`. All five lines must say `ok`.
+5. Copy `lia.env.example` to `~/.sage-is/lia/lia.env` (mode 600) and set the two addresses and `LIA_BASE_MODEL`.
+6. Run `python -m startr_team.bridges.signal_space --check` under `sage-secret run --env`. All six lines must say `ok`.
 7. Copy the bridge's plist, set the paths, and load it.

@@ -8,7 +8,7 @@ dropped unread. No message text is logged: the log keeps counts.
 Who answers is one of two, by the settings:
 
 - the desk (``startr_team.bridges.desk``), when ``LIA_MODEL`` is set: one model
-  through AI-UI, and one Trellis that it may only read. Nothing is kept.
+  through AI-UI, and one Trellis that it may only read. No talk is kept.
 - a Space in AI-UI, when ``LIA_SPACE_ID`` is set: the text is posted there as
   ``@<agent> <text>``, and the Space keeps the conversation.
 
@@ -28,9 +28,10 @@ Config (environment; secrets as bw: references through ``sage-secret run``):
   AI_UI_URL          default http://127.0.0.1:8080
   AI_UI_API_KEY      the bridge user's key (such as bw:your-ai-ui-key)
   LIA_MODEL          the desk's model: an agent in AI-UI that this user may use
+  LIA_BASE_MODEL     the one model that agent may stand on; on another, the desk refuses
   TRELLIS_URL        the desk's Trellis, such as https://trellis.example.com/api/v1
   TRELLIS_API_KEY    the desk's own key there, for reading only
-  LIA_SPACE_ID       or, in place of those three: the Space's id
+  LIA_SPACE_ID       or, in place of those four: the Space's id
   LIA_AGENT          and the agent's name in that Space (default crm)
   LIA_STATE_DIR      default ~/.sage-is/lia
   LIA_REPLY_TIMEOUT  seconds to wait for the agent (default 90)
@@ -50,10 +51,11 @@ import threading
 import time
 import urllib.request
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Iterator, Optional
 
-from startr_team.bridges.desk import USER_AGENT, Desk, Trellis
+from startr_team.bridges.desk import USER_AGENT, Desk, Stopped, Trellis
 from startr_team.channels.base import PHONE_RE
 from startr_team.channels.signal_rpc import SignalRPC
 
@@ -61,6 +63,7 @@ log = logging.getLogger("lia.bridge")
 
 AGENT_USER_ID = "__agent__"  # AI-UI posts every agent's messages in a Space as this user
 SIGNAL_LIMIT = 1800  # characters per Signal message; longer answers are split
+LATE = 5 * 60  # seconds a text may wait before its answer says that it is late
 
 
 @dataclass
@@ -70,7 +73,7 @@ class Inbound:
     number: str  # empty when the sender hides it
     aci: str
     text: str
-    timestamp: int
+    timestamp: int  # when it was sent, in milliseconds; 0 when nobody knows
 
 
 def parse_event(event: dict) -> Optional[Inbound]:
@@ -244,6 +247,8 @@ class Space:
 class Bridge:
     """Carries the operator's texts to the agent and the agent's answers back."""
 
+    now = staticmethod(time.time)
+
     def __init__(this, signal: Signal, agent: "Desk | Space", gate: Gate, timeout: float = 90):
         this.signal = signal
         this.agent = agent
@@ -262,16 +267,22 @@ class Bridge:
             return
         log.info("asking the agent (%d characters)", len(msg.text))
         this.signal.typing(operator)
+        silent = False
         try:
             answer = this.agent.answer(msg.text, this.timeout)
+            if answer is None:
+                silent, answer = True, f"No answer within {int(this.timeout)} s. Try again in a moment."
+        except Stopped as why:
+            log.warning("no answer: %s", why)
+            answer = str(why)
         except Exception as exc:
             log.warning("the agent did not answer: %s", type(exc).__name__)
-            answer = None
+            silent, answer = True, "Something went wrong on the way, so there is no answer. Try again in a moment."
         finally:
             this.signal.typing(operator, stop=True)
-        silent = answer is None
-        if silent:
-            answer = f"No answer from Trellis within {int(this.timeout)} s. Try again in a moment."
+        if msg.timestamp and this.now() - msg.timestamp / 1000 > LATE:  # this machine slept, or the line was down
+            sent = datetime.fromtimestamp(msg.timestamp / 1000)
+            answer = f"(You asked this on {sent.day} {sent:%B at %H:%M}. This answer is late.)\n\n{answer}"
         parts = split(answer) or ["(The agent answered with nothing.)"]
         for part in parts:
             this.signal.send(operator, part)
@@ -314,7 +325,7 @@ def from_env(environ=os.environ) -> tuple[Bridge, Signal]:
     desk = bool(environ.get("LIA_MODEL"))
     if desk and environ.get("LIA_SPACE_ID"):
         raise SystemExit("set LIA_MODEL for the desk or LIA_SPACE_ID for a Space, not both")
-    need = ("SIGNAL_ACCOUNT", "LIA_OPERATOR", "AI_UI_API_KEY", *(("TRELLIS_URL", "TRELLIS_API_KEY") if desk else ("LIA_SPACE_ID",)))
+    need = ("SIGNAL_ACCOUNT", "LIA_OPERATOR", "AI_UI_API_KEY", *(("LIA_BASE_MODEL", "TRELLIS_URL", "TRELLIS_API_KEY") if desk else ("LIA_SPACE_ID",)))
     missing = [name for name in need if not environ.get(name)]
     unresolved = [name for name in need if environ.get(name, "").startswith("bw:")]
     if missing or unresolved:
@@ -328,13 +339,13 @@ def from_env(environ=os.environ) -> tuple[Bridge, Signal]:
         raise SystemExit(str(exc))
     signal = Signal(environ.get("SIGNAL_RPC_URL") or "http://127.0.0.1:7583", environ["SIGNAL_ACCOUNT"])
     ai_ui = environ.get("AI_UI_URL") or "http://127.0.0.1:8080", environ["AI_UI_API_KEY"]
-    agent = (Desk(*ai_ui, environ["LIA_MODEL"], Trellis(environ["TRELLIS_URL"], environ["TRELLIS_API_KEY"])) if desk
+    agent = (Desk(*ai_ui, environ["LIA_MODEL"], environ["LIA_BASE_MODEL"], Trellis(environ["TRELLIS_URL"], environ["TRELLIS_API_KEY"])) if desk
              else Space(*ai_ui, environ["LIA_SPACE_ID"], environ.get("LIA_AGENT") or "crm"))
     return Bridge(signal, agent, gate, float(environ.get("LIA_REPLY_TIMEOUT") or 90)), signal
 
 
 def check(bridge: Bridge, signal: Signal, out=print) -> int:
-    """Every link in the chain, one line each, nothing sent: 0 when all pass."""
+    """Every link in the chain, one line each, nothing sent over Signal: 0 when all pass."""
     failed = 0
 
     def line(ok: bool, what: str, detail: str) -> None:
@@ -361,7 +372,7 @@ def main(argv=None) -> None:
                                      formatter_class=argparse.RawDescriptionHelpFormatter,
                                      description="Signal to an agent and back, for one operator.")
     parser.add_argument("--check", action="store_true",
-                        help="check the settings, the daemon, the operator and the agent, then exit; sends nothing")
+                        help="check the settings, the daemon, the operator and the agent, then exit; sends no message")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     bridge, signal = from_env()

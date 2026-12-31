@@ -12,10 +12,10 @@ Your settings choose who answers:
 | What answers | One model you name, reached through AI-UI. The bridge asks Trellis itself | The Space's agent in AI-UI, with its own tools |
 | Which model reads the question | That one only | AI-UI's task model picks the tools, then the agent's model answers |
 | How often it can look | Up to five times for one question | Once |
-| What is kept | Nothing. The last four questions stay in memory for half an hour | The Space keeps the conversation |
+| What is kept | No talk. The last four questions stay in memory for half an hour | The Space keeps the conversation |
 | What it can change | Nothing: it can only read | Whatever the agent's tools allow |
 
-Use the desk for a real Trellis.
+Use the desk for a real Trellis. It needs AI-UI 3.6.0 or newer.
 
 ## How a message travels to the desk
 
@@ -24,6 +24,23 @@ Use the desk for a real Trellis.
 3. The bridge admits the operator's message and hands it to the desk.
 4. The model must look something up first. The desk asks Trellis for it, and refuses anything but reading.
 5. The model answers, and the bridge sends the answer back over Signal. An answer without a look ends with "(Nothing was looked up in Trellis for this answer.)".
+
+## What the desk refuses
+
+Before each question, the desk looks at its agent in AI-UI. It answers with the reason, and asks no model, when:
+
+- the agent stands on another model than `LIA_BASE_MODEL`. An admin can change that in AI-UI, and nothing there shows it.
+- the agent is an "arena", which picks another model each time.
+- the agent was given documents ("knowledge"). AI-UI would then have a second model read the question.
+- the agent is switched off, or AI-UI or Trellis refuses the key.
+
+Each call to the model insists on AI-UI's privacy filter (`require`), and has it store none of the values it hides (`memory`). If the filter cannot run, AI-UI passes nothing on, and the desk says so.
+
+The desk takes every link out of an answer that does not lead to your Trellis, a meeting link or a contact's website too. A stranger's words can stand in a record, and they could ask the model for a link that carries your data away when you tap it. A bare name such as `acme.com` stays when the record holds it, and is taken apart (`acme. com`) when it does not. An e-mail address stays.
+
+What it cannot see: whether an admin gave the connection behind `LIA_BASE_MODEL` another address, and a change made while it answers.
+
+**To stop it at once,** set its user to "pending" in AI-UI, or switch its agent off. To shut it out of the records as well, remove its entry from `CRM_API_CLIENTS` in Trellis.
 
 ## Who may talk to it
 
@@ -41,6 +58,7 @@ Set these environment variables for the bridge. Store secrets as `bw:` reference
 | `AI_UI_URL` | AI-UI server URL. | `https://ai.example.com` |
 | `AI_UI_API_KEY` | API key for the bridge's AI-UI user, from the vault. | `bw:your-ai-ui-key` |
 | `LIA_MODEL` | Desk: the agent in AI-UI that carries the model. | `lia-desk` |
+| `LIA_BASE_MODEL` | Desk: the one model that agent may stand on. | `openai.gpt-example` |
 | `TRELLIS_URL` | Desk: the API of your Trellis. | `https://trellis.example.com/api/v1` |
 | `TRELLIS_API_KEY` | Desk: Lia's own key there, from the vault. | `bw:your-trellis-key` |
 | `LIA_SPACE_ID` | Space: its id. | |
@@ -48,7 +66,7 @@ Set these environment variables for the bridge. Store secrets as `bw:` reference
 | `LIA_STATE_DIR` | Directory for the operator pin. | `/Users/YOU/.sage-is/lia` |
 | `LIA_REPLY_TIMEOUT` | Seconds to wait for the agent's reply. | `90` |
 
-Unset `SIGNAL_RPC_URL`, `AI_UI_URL`, `LIA_AGENT`, `LIA_STATE_DIR`, and `LIA_REPLY_TIMEOUT` to use defaults `http://127.0.0.1:7583`, `http://127.0.0.1:8080`, `crm`, `~/.sage-is/lia`, and `90` respectively. `SIGNAL_ACCOUNT`, `LIA_OPERATOR` and `AI_UI_API_KEY` are always required. Add the three desk settings or `LIA_SPACE_ID`, never both.
+Unset `SIGNAL_RPC_URL`, `AI_UI_URL`, `LIA_AGENT`, `LIA_STATE_DIR`, and `LIA_REPLY_TIMEOUT` to use defaults `http://127.0.0.1:7583`, `http://127.0.0.1:8080`, `crm`, `~/.sage-is/lia`, and `90` respectively. `SIGNAL_ACCOUNT`, `LIA_OPERATOR` and `AI_UI_API_KEY` are always required. Add the four desk settings or `LIA_SPACE_ID`, never both.
 
 ## Set up
 
@@ -66,7 +84,7 @@ Unset `SIGNAL_RPC_URL`, `AI_UI_URL`, `LIA_AGENT`, `LIA_STATE_DIR`, and `LIA_REPL
 
 ## Check it
 
-Run `python -m startr_team.bridges.signal_space --check` under the same `sage-secret run --env` environment as the bridge. It sends nothing and exits nonzero if a check fails. It prints five lines, in this order:
+Run `python -m startr_team.bridges.signal_space --check` under the same `sage-secret run --env` environment as the bridge. It sends no message and exits nonzero if a check fails. It prints six lines, in this order:
 
 ```text
 ok   signal    the daemon answers; the account has 2 device(s)
@@ -74,9 +92,10 @@ ok   identity  the operator's safety number is trusted
 ok   operator  pinned to their Signal account id
 ok   trellis   17 of 17 questions are there
 ok   model     lia-desk on <the model it stands on>
+ok   filter    AI-UI's privacy filter runs, and it keeps nothing
 ```
 
-A failed check starts its line with `FAIL` instead of `ok`. The last line names the model that reads your record. For a Space, the last two lines are about the Space and its agent.
+A failed check starts its line with `FAIL` instead of `ok`. The `model` line names the model that reads your record. For the `filter` line, that model gets the words "Say OK." For a Space, the last two of five lines are about the Space and its agent.
 
 ## Troubleshooting
 
@@ -84,7 +103,11 @@ A failed check starts its line with `FAIL` instead of `ok`. The last line names 
 
 An answer ends with "(Nothing was looked up …)": do not rely on any fact in it. Ask again with the name of the contact, the project or the day.
 
-The agent never answers: AI-UI had not loaded its model list, after a restart or for an agent made since. Current AI-UI reloads the list before it gives up. On an older one, the bridge reloads it when no answer comes, and the next message gets one.
+An answer starts with "I'm stopped:": the rest of the line says who stopped it and why. Put that right in AI-UI or Trellis; the bridge itself needs no restart.
+
+An answer starts with "(You asked this on …)": the question waited more than five minutes, mostly because this machine slept.
+
+The agent in a Space never answers: AI-UI had not loaded its model list, after a restart or for an agent made since. Current AI-UI reloads the list before it gives up. On an older one, the bridge reloads it when no answer comes, and the next message gets one.
 
 A `signal-cli` command hangs on `Config file is in use by another instance`: the daemon owns the account. Set `SIGNAL_RPC_URL` so `SignalChannel` sends through the daemon instead of opening the account directly.
 

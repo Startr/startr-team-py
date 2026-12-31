@@ -106,7 +106,7 @@ def do(env, *, ui, lia, email, base, there) -> None:
     Path(env["LIA_KEY_OUT"]).unlink(missing_ok=True)  # an old file keeps its old mode, and a link leads elsewhere
     with os.fdopen(os.open(env["LIA_KEY_OUT"], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
         handle.write(key["api_key"])
-    print(f"Done. LIA_MODEL={AGENT}. Lia's key is in the file LIA_KEY_OUT: put it in the vault, then remove the file.")
+    print(f"Done. LIA_MODEL={AGENT} and LIA_BASE_MODEL={base}. Lia's key is in the file LIA_KEY_OUT: put it in the vault, then remove the file.")
 
 
 def main(argv=None) -> int:
