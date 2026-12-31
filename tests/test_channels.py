@@ -28,6 +28,7 @@ def test_signal_validate_recipient():
 
 
 def test_signal_send_success(monkeypatch):
+    monkeypatch.delenv("SIGNAL_RPC_URL", raising=False)
     ch = SignalChannel(from_number="+15550000000")
 
     def fake_run(cmd, **kw):
@@ -41,6 +42,7 @@ def test_signal_send_success(monkeypatch):
 
 
 def test_signal_send_failure(monkeypatch):
+    monkeypatch.delenv("SIGNAL_RPC_URL", raising=False)
     ch = SignalChannel(from_number="+15550000000")
     monkeypatch.setattr(
         subprocess, "run",
@@ -48,6 +50,48 @@ def test_signal_send_failure(monkeypatch):
     )
     r = ch.send("+15551234567", "s", "b")
     assert not r.ok and "boom" in r.detail
+
+
+class _Daemon:
+    """A stand-in for signal-cli daemon --http: records each JSON-RPC body, answers one reply."""
+
+    def __init__(self, reply):
+        self.bodies, self.reply = [], reply
+
+    def __call__(self, request, timeout=None):
+        import io, json
+        self.bodies.append(json.loads(request.data))
+        return io.BytesIO(json.dumps(self.reply).encode())  # a context manager with read()
+
+
+def _no_cli(cmd, **kw):
+    raise AssertionError("the CLI would wait forever on the daemon's lock")
+
+
+@pytest.mark.parametrize("to,where", [
+    ("+15551234567", {"recipient": ["+15551234567"]}),
+    ("A" * 43 + "=", {"groupId": "A" * 43 + "="}),
+])
+def test_signal_send_goes_through_the_daemon_when_one_runs(monkeypatch, to, where):
+    from startr_team.channels import signal_rpc
+    daemon = _Daemon({"jsonrpc": "2.0", "id": 1, "result": {"timestamp": 1}})
+    monkeypatch.setenv("SIGNAL_RPC_URL", "http://127.0.0.1:7583")
+    monkeypatch.setattr(signal_rpc, "urlopen", daemon)
+    monkeypatch.setattr(subprocess, "run", _no_cli)
+    r = SignalChannel(from_number="+15550000000").send(to, "subj", "hello")
+    assert r.ok and r.detail == "sent"
+    assert daemon.bodies[0]["method"] == "send"
+    assert daemon.bodies[0]["params"] == {"account": "+15550000000", **where, "message": "hello"}
+
+
+def test_signal_daemon_failure_comes_back_without_the_number(monkeypatch):
+    from startr_team.channels import signal_rpc
+    daemon = _Daemon({"jsonrpc": "2.0", "id": 1, "error": {"code": -1, "message": "bad +15551234567"}})
+    monkeypatch.setenv("SIGNAL_RPC_URL", "http://127.0.0.1:7583")
+    monkeypatch.setattr(signal_rpc, "urlopen", daemon)
+    monkeypatch.setattr(subprocess, "run", _no_cli)
+    r = SignalChannel(from_number="+15550000000").send("+15551234567", "s", "b")
+    assert not r.ok and "code -1" in r.detail and "+15551234567" not in r.detail
 
 
 def test_signal_missing_binary(monkeypatch):

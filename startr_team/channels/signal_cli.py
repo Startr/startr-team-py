@@ -6,7 +6,9 @@ recipient) or a Signal group ID (sent with `-g`). Mirrors the SmtpChannel shape:
 env-config, `is_configured()`, and a `send` that never raises.
 
 Subprocess plumbing lives in signal_run. Config: SIGNAL_CLI_PATH (default
-`signal-cli`), SIGNAL_FROM_NUMBER (the registered account).
+`signal-cli`), SIGNAL_FROM_NUMBER (the registered account). With SIGNAL_RPC_URL
+set, sends go through the running daemon instead (signal_rpc): it owns the
+account while it runs.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import re
 from typing import Optional
 
 from startr_team.channels.base import PHONE_RE, Channel, SendResult
+from startr_team.channels.signal_rpc import SignalRPC, rpc_url
 from startr_team.channels.signal_run import run_signal_cli, signal_account
 
 # Signal group IDs are base64 of 32 bytes — 44 chars ending in `=`, and may contain
@@ -55,6 +58,15 @@ class SignalChannel(Channel):
             return SendResult(
                 to=to, ok=False, detail="Signal not configured (set SIGNAL_FROM_NUMBER)"
             )
+
+        # A running daemon owns the account, and the CLI would wait on its lock
+        # until the timeout: send through the daemon whenever one is named.
+        if (url := rpc_url()) is not None:
+            try:
+                SignalRPC(url, this.from_number).send_message(to, body or "", group=is_group_id(to))
+            except Exception as exc:  # never raise into callers
+                return SendResult(to=to, ok=False, detail=f"signal-cli daemon: {exc}"[:300])
+            return SendResult(to=to, ok=True, detail="sent")
 
         # Group vs direct: `-g <id>` for a group, bare recipient otherwise. Chat has
         # no subject, so only the body is sent.
