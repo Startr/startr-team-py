@@ -36,7 +36,22 @@ Before each question, the desk looks at its agent in AI-UI. It answers with the 
 
 Each call to the model insists on AI-UI's privacy filter (`require`), and has it store none of the values it hides (`memory`). If the filter cannot run, AI-UI passes nothing on, and the desk says so.
 
-The desk takes every link out of an answer that does not lead to your Trellis, a meeting link or a contact's website too. A stranger's words can stand in a record, and they could ask the model for a link that carries your data away when you tap it. A bare name such as `acme.com` stays when the record holds it, and is taken apart (`acme. com`) when it does not. An e-mail address stays.
+## Links
+
+The model writes no web address, and reads none. Only the program puts one into an answer, and only one that your office saved.
+
+| A link that stands | What the operator gets |
+| --- | --- |
+| in a contact's own links, or in the place of a meeting that a person booked | The link on a line of its own, with a name from the record: "Link for Budget talk, 15:00:" |
+| in anybody else's words: a mail, a form, an invitation, a task's title | "There is a link, but I can't tell who wrote it. See it here:", and the contact's page in Trellis |
+| nowhere, because the model made it up | "I don't see that link in Trellis. Give me a name or a time, and I'll look again." |
+
+- **Who saved it** is for Trellis to say: a row in a `links` list with `"by": "team"`. Without that, the link is held back.
+- **The model reads a mark** in place of a saved link, such as `[link r6]`, and writes the mark back. Its key is random for each talk, so nobody can type a mark that works. A typed one is taken out before the model reads the record.
+- **Of Trellis's own addresses,** only pages under `/crm/` count. A client's page and a calendar feed open for whoever holds the address.
+- **A bare name** such as `acme.com` is always taken apart (`acme. com`), because a phone makes a link of it. File names look odd for the same reason.
+- **A telephone number, a bank account or an e-mail address** stays, with a line that says to check it. Trellis gives the desk none of a contact's own, so what the model says comes from somebody's words.
+- **An answer about one contact** gives the address of their page.
 
 What it cannot see: whether an admin gave the connection behind `LIA_BASE_MODEL` another address, and a change made while it answers.
 
@@ -44,7 +59,7 @@ What it cannot see: whether an admin gave the connection behind `LIA_BASE_MODEL`
 
 ## Who may talk to it
 
-The bridge matches `LIA_OPERATOR` by number once, then pins that sender's Signal account id (ACI) in `LIA_STATE_DIR/operator.json`. Later messages must come from that pinned id. If the operator's safety number changes, the bridge stops commands until you trust the new one here: check it with the operator, stop the daemon (it holds the account), run `signal-cli trust`, and start the daemon again. The bridge drops everyone else unread. It never logs message text; logs contain counts, lengths, and error types, not content.
+The bridge matches `LIA_OPERATOR` by number once, then pins that sender's Signal account id (ACI) in `LIA_STATE_DIR/operator.json`. Later messages must come from that pinned id. If the operator's safety number changes, the bridge stops commands until you trust the new one here: check it with the operator, stop the daemon (it holds the account), run `signal-cli trust`, and start the daemon again. The bridge drops everyone else unread. It never logs message text; logs contain counts, lengths, error types, and the number of a record whose link was passed on, not content.
 
 ## Settings
 

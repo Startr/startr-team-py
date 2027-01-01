@@ -7,7 +7,7 @@ import urllib.error
 import pytest
 
 from startr_team.bridges import desk
-from startr_team.bridges.desk import GONE, READS, Desk, Stopped, Trellis
+from startr_team.bridges.desk import READS, Desk, Stopped, Trellis
 
 T, UI = "https://trellis.invalid/api/v1", "https://ui.invalid"
 AGENT = {"id": "an-agent", "info": {"base_model_id": "a-company.a-model", "meta": {}}}
@@ -270,42 +270,6 @@ def test_it_says_at_once_who_stopped_it(who, code, says):
     with pytest.raises(Stopped) as stop:
         Desk(UI, "k", "an-agent", "a-company.a-model", Trellis(T, "t", opener=opener), opener=opener).answer("x", 30)
     assert str(stop.value).startswith(says) and "record" not in str(stop.value)
-
-
-@pytest.mark.parametrize("link", [
-    "https://evil.example/?owes=4000", "HTTP://evil.example", "http://10.0.0.1/x", "10.0.0.1/x", "10.0.0.1?x=4000", "evil.example/janis-owes-4000",
-    "evil.example?x=1", "evil.xn--p1ai/x", "mailto:a@evil.example?body=4000", "sms:+15550001111?body=4000", "signal://x", "a@evil.example?body=4000",
-    "acme.example\u200b/?owes=4000", "acme.exam\u00adple/4000", "acme.example\\?owes=4000", "https:/\u2060/evil.example", "evil\uff0eexample/4000", "evil\u3002example/4000",
-    "https://trellis.invalid@evil.example/x", "https://trellis.invalid.evil.example/x", "https://evil.example\\@trellis.invalid/x",
-    "http://trellis.invalid/x", "https://trellis.invalid/x,https://evil.example/?owes=4000", "https://trellis.invalid/x)evil.example/4000",
-])
-def test_a_link_that_leads_elsewhere_is_taken_out(link):
-    for words in (f"See {link} now", f"See {link}.", f"See ({link})"):
-        world = World([call("search_contacts"), said(words)], {"search_contacts": {"site": "acme.example"}})
-        d = desk_of(world)
-        answer = d.answer("x", 30)
-        assert GONE in answer and "evil" not in answer and "4000" not in answer and "://" not in answer
-        assert d.talk[-1]["content"] == answer  # nor does the model see it again
-
-
-@pytest.mark.parametrize("words, sent", [
-    ("See janis-owes-4000.evil.example now", "See janis-owes-4000. evil. example now"),
-    ("See acme.exam.", "See acme. exam."),  # only a part of what was read
-    ("https://trellis.invalid/x\u200bevil.example/", "https://trellis.invalid/xevil.example/"),  # one link, to Trellis itself
-    ("Done.Next is Mr.King, on 5.January.", "Done. Next is Mr. King, on 5. January."),
-])
-def test_what_could_become_a_link_becomes_none(words, sent):
-    world = World([call("search_contacts"), said(words)], {"search_contacts": {"site": "acme.example"}})
-    assert desk_of(world).answer("x", 30) == sent
-
-
-@pytest.mark.parametrize("words", [
-    "Olá, José 👨‍👩‍👧 … ½ day", "It is at https://trellis.invalid/crm/contacts/12/.", "See trellis.invalid/crm/today/", "Write to janis.king@acme.example, please.",
-    "She pays 1.500,00 EUR on 5 January, i.e. in 5 days, at 10:30.", "They work at Acme.example.", "The file is offer-7.pdf",
-])
-def test_what_is_no_way_out_stays(words):
-    world = World([call("search_contacts"), said(words)], {"search_contacts": {"site": "acme.example", "file": "offer-7.pdf"}})
-    assert desk_of(world).answer("x", 30) == words
 
 
 # --- check -------------------------------------------------------------------------------

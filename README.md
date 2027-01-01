@@ -108,7 +108,7 @@ contributions.
 ```bash
 make help          # Startr.Cloud targets
 python -m venv .venv && .venv/bin/pip install -e ".[dev,messaging]"
-.venv/bin/pytest   # 176 offline tests
+.venv/bin/pytest   # 298 offline tests
 .venv/bin/ruff check startr_team/ tests/
 ```
 

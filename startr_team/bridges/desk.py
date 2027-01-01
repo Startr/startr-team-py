@@ -16,8 +16,7 @@ Four locks hold whatever somebody changes in AI-UI or writes into a record:
 - The agent must stand on the model you named, alone. An admin can put another model behind it, and nothing would show. Documents
   given to the agent count too: AI-UI has its task model read the question to search them.
 - AI-UI's privacy filter must run, and it keeps no real value (``PRIVACY``; AI-UI 3.6.0 or newer).
-- No link leads outside Trellis. A stranger's words stand in some records. They could ask for a link that carries a record away
-  when it is tapped.
+- The model writes no web address, and reads none. Only ``links.py`` puts one in, and only one that the office saved.
 - When it cannot answer, it says why at once (``Stopped``).
 """
 
@@ -25,15 +24,15 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import time
-import unicodedata
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
 from datetime import date
 from typing import Iterator, Optional
 from urllib.parse import urlsplit
+
+from startr_team.bridges.links import HELD, Links, unmarked
 
 log = logging.getLogger("lia.bridge")
 
@@ -47,13 +46,6 @@ KEPT = 8  # messages of the talk: four questions with their answers
 UNSEEN = "(Nothing was looked up in Trellis for this answer.)"
 FORGET = 30 * 60  # seconds without a question, and the talk is forgotten
 PRIVACY = {"require": True, "memory": True}  # refuse the call when the filter would not run, and store nothing that it hides
-GONE = "(a link that leads outside Trellis was taken out)"
-LINK = re.compile(r"""
-    [a-z][a-z0-9+.-]*://\S+ | \b(?:mailto|sms(?:to)?|geo):\S+                    # with its scheme
-  | [\w.+-]+@[\w.-]+[/?\#&=]\S*                                                  # an e-mail address that carries more than itself
-  | (?<![\w.]) \d+(?:\.\d+){3} [:/?\#\\]\S*
-  | (?<![\w@.-]) (?:[\w-]+\.)+ [^\W\d_][\w-]+ (?![\w@-]) (?:[:/?\#\\]\S*)?        # a bare name: a phone makes it a link all the same
-""", re.IGNORECASE | re.VERBOSE)
 
 INSTRUCTIONS = """\
 You are Lia. You answer one person, the operator, over Signal. What you know comes from their Trellis: contacts, tasks, projects, invoices and meetings.
@@ -69,6 +61,8 @@ Which tool to use.
 - Who has gone quiet: quiet_contacts. Who is new: lead_feed.
 - Projects: projects. Unpaid invoices: money_owed.
 - Meetings of a day: agenda. Meetings with one contact: meetings_for.
+- A meeting or a call by its title, such as "the budget talk": agenda. A title is not a contact.
+- A time must fit: "my 2 o'clock" starts at 14:00. If no meeting starts then, say so, and name the nearest without its link.
 
 How to answer.
 - The answer first, in plain words. Then at most five short lines.
@@ -76,7 +70,14 @@ How to answer.
 - Write a date as a person would, such as 5 January. Name the weekday only when the record gives it. Give an amount with its currency.
 - With more than five results, give the count and the five that matter most.
 - Say "they" for a person, unless the record says otherwise.
-- Write no web address. Say that it is in Trellis, and on whose page.
+- Phone numbers and e-mail addresses are on the contact's page in Trellis, not in what you read. Say so when you are asked for one.
+
+Links.
+- Write no web address. Where a record shows a mark, such as [link k7], the office saved a link. To give it to the operator, write the mark where the address would stand, as in "Join: [link k7]". They get the real link. Do not speak of marks.
+- Where a record says (link left out), somebody else wrote a link. If it matters to the question, write (link left out) there. Do not guess where it leads.
+- A link to join a meeting, by Zoom, Teams, Meet or the like: agenda for a time or a title, meetings_for for a person. A website or a folder: get_contact.
+- Where a meeting says that Trellis does not read its link, you cannot know whether it has one. Say that, and that the operator's own calendar app shows it.
+- Give a link only when it belongs to what was asked. If you see none, say that you see none, and where you looked. Never say that there is none.
 
 You can read the record and nothing else. If you are asked to change, record or send something, say that you can only read, and that it is done in Trellis.
 """
@@ -112,29 +113,7 @@ class Trellis:
     def __init__(this, url: str, key: str, opener=urllib.request.urlopen):
         this.url, this.key, this.opener = url.rstrip("/"), key, opener
         site = urlsplit(this.url)
-        # Few characters, on purpose: after a comma or a bracket a phone may start a second link, to somewhere else.
-        this.own = re.compile(rf"(?:{re.escape(site.scheme)}://)?{re.escape(site.netloc)}(?:[/?#][a-z0-9_/.?#=&%+~-]*)?", re.IGNORECASE | re.ASCII)
-
-    def without_links(this, words: str, seen: str) -> str:
-        """The words, with no link that leads elsewhere. A bare name such as "acme.com" stays when it stands in ``seen``. One that
-        does not is only taken apart ("acme. com"): it can be a link that somebody had made up, or a missing space ("Done.Next")."""
-        def one(found: re.Match) -> str:
-            link = found[0].rstrip(".,;:!?)]}>*'\"")
-            rest = found[0][len(link):]
-            if this.own.fullmatch(link):
-                return found[0]
-            if re.search(r"[:/?#@\\]", link):
-                return GONE + rest
-            known = re.search(rf"(?<![\w.-]){re.escape(link)}(?![\w-])", seen, re.IGNORECASE)
-            return found[0] if known else link.replace(".", ". ") + rest
-
-        def word(found: re.Match) -> str:
-            # A phone may read past characters that nobody sees, so a word with a link in it is judged, and sent, without them.
-            plain = "".join(c for c in unicodedata.normalize("NFKC", found[0]) if unicodedata.category(c) not in ("Cf", "Mn"))
-            plain = re.sub(r"(?<=[a-z0-9])。(?=[a-z0-9])", ".", plain, flags=re.IGNORECASE)
-            return LINK.sub(one, plain) if LINK.search(plain) else found[0]
-
-        return re.sub(r"\S+", word, words)
+        this.site = f"{site.scheme}://{site.netloc}"
 
     def tools(this, timeout: float = 30) -> list[dict]:
         """What it offers today out of ``READS``, as a model takes it. It is asked each time, since an office can switch a part off."""
@@ -148,25 +127,27 @@ class Trellis:
                     "parameters": schema or {"type": "object", "properties": {}}}})
         return found
 
-    def ask(this, name: str, arguments: Optional[str], timeout: float = 30) -> tuple[str, bool]:
-        """One question of the model's: what it should read as the answer, and whether Trellis did answer it. "Not found" is an answer."""
+    def ask(this, name: str, arguments: Optional[str], timeout: float = 30) -> tuple[object, bool]:
+        """One question of the model's: the record, and whether Trellis did answer. "Not found" is an answer."""
         if name not in READS:
-            return json.dumps({"error": f"{name} is not something you can ask. You can only read."}), False
+            return {"error": f"{name} is not something you can ask. You can only read."}, False
         try:
             body = json.loads(arguments or "{}")
         except ValueError:
             body = None
         if not isinstance(body, dict):
-            return json.dumps({"error": "The arguments were not a JSON object. Ask again."}), False
-        seen = True
+            return {"error": "The arguments were not a JSON object. Ask again."}, False
         try:
-            text = json.dumps(_ask(this.opener, f"{this.url}/{name}/", this.key, body, timeout), ensure_ascii=False)
+            return _ask(this.opener, f"{this.url}/{name}/", this.key, body, timeout), True
         except urllib.error.HTTPError as error:
-            seen = error.code == 404
-            text = json.dumps({"refused": error.code, "why": error.read().decode("utf-8", "replace")[:1000]})
+            why = error.read().decode("utf-8", "replace")[:1000]
+            try:
+                why = json.loads(why)
+            except ValueError:
+                pass
+            return {"refused": error.code, "why": why}, error.code == 404
         except (OSError, ValueError):
-            text, seen = json.dumps({"error": "Trellis did not answer."}), False
-        return text if len(text) <= LONGEST else text[:LONGEST] + " ... cut here: ask for less.", seen
+            return {"error": "Trellis did not answer."}, False
 
 
 class Desk:
@@ -178,6 +159,7 @@ class Desk:
         this.url, this.key, this.trellis, this.opener = url.rstrip("/"), key, trellis, opener
         this.model, this.base = model, base  # the agent that is asked, and the one model it may stand on
         this.talk: list[dict] = []
+        this.links = Links(trellis.site)
         this.last = 0.0
 
     def wrong(this, timeout: float = 60) -> str:
@@ -219,7 +201,7 @@ class Desk:
         now = this.clock()
         until = now + timeout
         if now - this.last > FORGET:
-            this.talk = []
+            this.talk, this.links = [], Links(this.trellis.site)
         this.last = now
         with asking("AI-UI"):
             why = this.wrong(timeout)
@@ -227,9 +209,9 @@ class Desk:
             raise Stopped(f"I'm stopped: {why}. No model has read your question.")
         with asking("Trellis"):
             tools = this.trellis.tools(max(1, min(30, until - this.clock())))
-        asked = {"role": "user", "content": text}
+        asked = {"role": "user", "content": unmarked(text)}
         messages = [{"role": "system", "content": f"{INSTRUCTIONS}\nToday is {date.today():%A %d %B %Y}."}, *this.talk, asked]
-        looked, read = False, [message["content"] for message in messages[1:]]
+        looked, outside, pages = False, False, set()
         for n in range(ROUNDS + 1):
             if until - this.clock() <= 0:
                 return None
@@ -241,14 +223,19 @@ class Desk:
             messages.append({"role": "assistant", "content": said.get("content") or "", "tool_calls": calls})
             for one in calls:
                 what = one.get("function") or {}
-                found, seen = this.trellis.ask(str(what.get("name")), what.get("arguments"), max(1, min(30, until - this.clock())))
-                looked = looked or seen
-                read.append(found)
-                messages.append({"role": "tool", "tool_call_id": one.get("id"), "content": found})
-        words = this.trellis.without_links(said.get("content") or "", "\n".join(read))
-        if words:
-            this.talk = [*this.talk, asked, {"role": "assistant", "content": words}][-KEPT:]
-        return words if looked or not words else f"{words}\n\n{UNSEEN}"
+                name = str(what.get("name"))
+                record, seen = this.trellis.ask(name, what.get("arguments"), max(1, min(30, until - this.clock())))
+                looked, pages = looked or seen, pages | {this.links.page(name, record)} - {""}
+                found = json.dumps(this.links.hide(record), ensure_ascii=False)
+                outside = outside or HELD in found
+                messages.append({"role": "tool", "tool_call_id": one.get("id"),
+                                 "content": found if len(found) <= LONGEST else found[:LONGEST] + " ... cut here: ask for less."})
+        words = this.links.clean(said.get("content") or "")
+        if not words:
+            return words
+        this.talk = [*this.talk, asked, {"role": "assistant", "content": words}][-KEPT:]
+        words, lines = this.links.told(words, text, pages, outside)
+        return "\n\n".join(part for part in (words, "" if looked else UNSEEN, lines) if part)
 
     def check(this, line) -> None:
         """Every link, one line each. The model gets two made-up words, to see that the filter runs."""
