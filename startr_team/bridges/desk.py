@@ -24,11 +24,12 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, datetime
 from typing import Iterator, Optional
 from urllib.parse import urlsplit
 
@@ -107,8 +108,21 @@ def _ask(opener, url: str, key: str, body: Optional[dict] = None, timeout: float
         return json.loads(response.read() or b"null")
 
 
+MOMENT = re.compile(r'"(\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?)(Z|[+-]\d\d:\d\d)?"', re.ASCII)  # a whole value, never one in a text
+
+
+def on_our_clock(found: re.Match) -> str:
+    """Trellis answers in UTC, and the operator asks for "my 2 o'clock". So a moment with an offset loses it and shows the operator's
+    time, and one without, which the model wrote, gets the operator's offset."""
+    try:
+        at = datetime.fromisoformat(found[1] + (found[2] or "").replace("Z", "+00:00")).astimezone()
+    except (ValueError, OverflowError, OSError):
+        return found[0]
+    return f'"{at:%Y-%m-%dT%H:%M}"' if found[2] else f'"{at.isoformat()}"'
+
+
 class Trellis:
-    """One Trellis's API, with one key."""
+    """One Trellis's API, with one key. Every time that goes in or comes out is on the clock of the machine this runs on."""
 
     def __init__(this, url: str, key: str, opener=urllib.request.urlopen):
         this.url, this.key, this.opener = url.rstrip("/"), key, opener
@@ -132,13 +146,14 @@ class Trellis:
         if name not in READS:
             return {"error": f"{name} is not something you can ask. You can only read."}, False
         try:
-            body = json.loads(arguments or "{}")
+            body = json.loads(MOMENT.sub(on_our_clock, arguments or "{}"))
         except ValueError:
             body = None
         if not isinstance(body, dict):
             return {"error": "The arguments were not a JSON object. Ask again."}, False
         try:
-            return _ask(this.opener, f"{this.url}/{name}/", this.key, body, timeout), True
+            found = json.dumps(_ask(this.opener, f"{this.url}/{name}/", this.key, body, timeout))
+            return json.loads(MOMENT.sub(on_our_clock, found)), True
         except urllib.error.HTTPError as error:
             why = error.read().decode("utf-8", "replace")[:1000]
             try:
@@ -210,7 +225,7 @@ class Desk:
         with asking("Trellis"):
             tools = this.trellis.tools(max(1, min(30, until - this.clock())))
         asked = {"role": "user", "content": unmarked(text)}
-        messages = [{"role": "system", "content": f"{INSTRUCTIONS}\nToday is {date.today():%A %d %B %Y}."}, *this.talk, asked]
+        messages = [{"role": "system", "content": f"{INSTRUCTIONS}\nToday is {date.today():%A %d %B %Y}. Every time in a record is the operator's own local time."}, *this.talk, asked]
         looked, outside, pages = False, False, set()
         for n in range(ROUNDS + 1):
             if until - this.clock() <= 0:

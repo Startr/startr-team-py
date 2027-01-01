@@ -287,3 +287,36 @@ def test_hostile_words_do_not_hang_it(text):
     links.told(links.clean(text), "x", set(), False)
     links.hide({"links": [site()], "title": text})
     assert time.monotonic() - start < 2
+
+
+# --- as the real Trellis answers (crm/calendars/operations.py, 2027-01-01) --------------------------
+
+@pytest.fixture
+def azores(monkeypatch):
+    monkeypatch.setenv("TZ", "Atlantic/Azores")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def test_a_time_is_the_operators_own(azores):
+    """Trellis answers in UTC. Without this, "my 2 o'clock" was the meeting at one."""
+    row = meeting() | {"starts_at": "2027-07-13T14:00:00+00:00", "ends_at": "2027-07-13T14:45:00.5+00:00", "note": "Said \"2027-07-13T14:00:00+00:00\"", "due_on": "2027-07-13"}
+    winter = {"starts_at": "2027-01-13T00:30:00Z", "ends_at": "2027-13-45T00:00:00Z"}
+    answer, world = ask("agenda", {"entries": [row, winter]}, mark)
+    for said in ('"2027-07-13T14:00"', '"2027-07-13T14:45"', '"2027-07-13"', '"2027-01-12T23:30"', '"2027-13-45T00:00:00Z"', 'Said \\"2027-07-13T14:00:00+00:00\\"'):
+        assert said in world.read
+    assert "Link for Budget talk, 13 July, 14:00:" in answer
+
+
+def test_a_time_that_the_model_names_is_the_operators_own(azores):
+    world = World([call("free_busy", start="2027-01-13T14:00", end="2027-01-13T15:00:00+00:00", day="2027-01-13"), said("Free.")], {"free_busy": {"busy": []}})
+    desk_of(world).answer("Am I free at two?", 30)
+    assert world.asked[-1][:2] == ("free_busy", {"start": "2027-01-13T14:00:00-01:00", "end": "2027-01-13T14:00", "day": "2027-01-13"})
+
+
+@pytest.mark.parametrize("place", ["({0})", "Online ({0}), room 2", "<{0}>", "\"{0}\""])
+def test_a_saved_link_in_brackets_is_the_offices_too(place):
+    answer, world = ask("agenda", {"entries": [meeting() | {"place": place.format(ZOOM)}]}, mark)
+    assert HELD not in world.read and answer.endswith(ZOOM)

@@ -52,6 +52,7 @@ The model writes no web address, and reads none. Only the program puts one into 
 - **A bare name** such as `acme.com` is always taken apart (`acme. com`), because a phone makes a link of it. File names look odd for the same reason.
 - **A telephone number, a bank account or an e-mail address** stays, with a line that says to check it. Trellis gives the desk none of a contact's own, so what the model says comes from somebody's words.
 - **An answer about one contact** gives the address of their page.
+- **Times** are on the clock of the machine that runs the bridge. Trellis answers in UTC, so the program puts each time right before the model reads it. If you travel and that machine stays, your "2 o'clock" is still its 2 o'clock.
 
 What it cannot see: whether an admin gave the connection behind `LIA_BASE_MODEL` another address, and a change made while it answers.
 

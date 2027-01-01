@@ -140,7 +140,7 @@ class Links:
             if not inside:
                 return unmarked(row)
             saved = "|".join(map(re.escape, sorted(inside, key=len, reverse=True)))
-            parts = re.split(rf"(?<!\S)({saved})(?=[{re.escape(SHUT)}]*(?:\s|$))", row)
+            parts = re.split(rf"(?<![^\s{re.escape(OPEN)}])({saved})(?=[{re.escape(SHUT)}]*(?:\s|$))", row)
             return "".join(inside[part] if n % 2 else unmarked(part) for n, part in enumerate(parts))
         if isinstance(row, list):
             return [this.hide(one, inside) for one in row]
