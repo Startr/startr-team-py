@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from startr_team.bridges.links import CHECK, HELD, MARK, NO_LINK, UNKNOWN, Links
-from tests.test_lia_desk import World, call, desk_of, said
+from test_lia_desk import World, call, desk_of, said
 
 SITE = "https://trellis.invalid"
 ZOOM, FOLDER = "https://meet.example/j/81234567890?pwd=Ab3dE5", "https://files.example/f/1AbC?share=team"
